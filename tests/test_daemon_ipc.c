@@ -5350,6 +5350,56 @@ TEST(daemon_ipc_listen_failure_names_errno_and_path) {
 }
 #endif
 
+typedef struct {
+    cbm_daemon_ipc_listener_t *listener;
+} ipc_wake_thread_arg_t;
+
+static void *ipc_wake_thread_fn(void *opaque) {
+    ipc_wake_thread_arg_t *arg = opaque;
+    cbm_usleep(30 * 1000);
+    cbm_daemon_ipc_listener_wake(arg->listener);
+    return NULL;
+}
+
+TEST(daemon_ipc_listener_wake_interrupts_accept) {
+    static const char key[] = "1829000000000001";
+    char parent[TEST_PATH_CAP] = {0};
+    cbm_daemon_ipc_endpoint_t *endpoint = NULL;
+    cbm_daemon_ipc_listener_t *listener = NULL;
+    cbm_daemon_ipc_connection_t *connection = NULL;
+
+    bool parent_ok = ipc_test_parent_new(parent, "listener-wake");
+    if (parent_ok) {
+        endpoint = cbm_daemon_ipc_endpoint_new(key, parent);
+    }
+    if (endpoint) {
+        listener = cbm_daemon_ipc_listen(endpoint);
+    }
+    ipc_wake_thread_arg_t arg = {.listener = listener};
+    cbm_thread_t waker;
+    bool thread_started =
+        listener != NULL && cbm_thread_create(&waker, 0, ipc_wake_thread_fn, &arg) == 0;
+    uint64_t start_ms = cbm_now_ms();
+    int accepted = thread_started ? cbm_daemon_ipc_accept(listener, 5000, &connection) : -1;
+    uint64_t elapsed_ms = cbm_now_ms() - start_ms;
+    bool joined = thread_started && cbm_thread_join(&waker) == 0;
+
+    cbm_daemon_ipc_connection_close(connection);
+    cbm_daemon_ipc_listener_close(listener);
+    cbm_daemon_ipc_endpoint_free(endpoint);
+    th_cleanup(parent_ok ? parent : NULL);
+
+    ASSERT_TRUE(parent_ok);
+    ASSERT_TRUE(endpoint != NULL);
+    ASSERT_TRUE(listener != NULL);
+    ASSERT_TRUE(thread_started);
+    ASSERT_TRUE(joined);
+    ASSERT_EQ(accepted, 0);
+    ASSERT_TRUE(connection == NULL);
+    ASSERT_TRUE(elapsed_ms < 2000U);
+    PASS();
+}
+
 SUITE(daemon_ipc) {
     RUN_TEST(daemon_ipc_pending_timeout_race_returns_completed_io);
     RUN_TEST(daemon_ipc_pending_wait_failure_cancels_and_drains);
@@ -5388,6 +5438,7 @@ SUITE(daemon_ipc) {
     RUN_TEST(daemon_ipc_windows_local_transition_release_retries_retained_mutex);
     RUN_TEST(daemon_ipc_windows_startup_release_retains_retry_authority);
     RUN_TEST(daemon_ipc_frame_timeout_poisons_connection);
+    RUN_TEST(daemon_ipc_listener_wake_interrupts_accept);
 #ifndef _WIN32
     RUN_TEST(daemon_ipc_posix_group_writable_ancestor_is_admitted_issue1537);
     RUN_TEST(daemon_ipc_posix_world_writable_ancestor_still_refused_issue1537);

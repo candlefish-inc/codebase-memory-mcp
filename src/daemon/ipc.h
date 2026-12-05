@@ -75,6 +75,8 @@ cbm_daemon_ipc_listener_t *cbm_daemon_ipc_listen_reserved(
     const cbm_daemon_ipc_endpoint_t *endpoint,
     cbm_daemon_ipc_lifetime_reservation_t **reservation_io);
 void cbm_daemon_ipc_listener_close(cbm_daemon_ipc_listener_t *listener);
+/* Interrupt a blocked cbm_daemon_ipc_accept() so it returns 0 promptly. */
+void cbm_daemon_ipc_listener_wake(cbm_daemon_ipc_listener_t *listener);
 
 /* Create or validate one private current-user directory at an already
  * canonical local path. Ancestors are handle-validated without mutation:

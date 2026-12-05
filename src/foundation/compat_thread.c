@@ -16,6 +16,7 @@
 #include <errno.h> /* EINVAL — a refused stack-size hint, see cbm_thread_create */
 #include <pthread.h>
 #include <stdlib.h>
+#include <time.h>
 
 /* Default 8MB stack for all threads. macOS ARM64 default is only 512KB,
  * which is too small for deep pipeline passes (configlink, etc.). */
@@ -248,6 +249,33 @@ void cbm_mutex_destroy(cbm_mutex_t *m) {
     DeleteCriticalSection(&m->cs);
 }
 
+void cbm_cond_init(cbm_cond_t *c) {
+    InitializeConditionVariable(&c->cv);
+}
+
+void cbm_cond_destroy(cbm_cond_t *c) {
+    (void)c;
+}
+
+void cbm_cond_wait(cbm_cond_t *c, cbm_mutex_t *m) {
+    (void)SleepConditionVariableCS(&c->cv, &m->cs, INFINITE);
+}
+
+bool cbm_cond_timedwait_ms(cbm_cond_t *c, cbm_mutex_t *m, uint32_t timeout_ms) {
+    if (SleepConditionVariableCS(&c->cv, &m->cs, timeout_ms) != 0) {
+        return true;
+    }
+    return GetLastError() != ERROR_TIMEOUT;
+}
+
+void cbm_cond_signal(cbm_cond_t *c) {
+    WakeConditionVariable(&c->cv);
+}
+
+void cbm_cond_broadcast(cbm_cond_t *c) {
+    WakeAllConditionVariable(&c->cv);
+}
+
 #else /* POSIX */
 
 void cbm_mutex_init(cbm_mutex_t *m) {
@@ -270,6 +298,59 @@ void cbm_mutex_unlock(cbm_mutex_t *m) {
 
 void cbm_mutex_destroy(cbm_mutex_t *m) {
     pthread_mutex_destroy(&m->mtx);
+}
+
+void cbm_cond_init(cbm_cond_t *c) {
+#ifdef __APPLE__
+    (void)pthread_cond_init(&c->cv, NULL);
+#else
+    pthread_condattr_t attr;
+    if (pthread_condattr_init(&attr) == 0) {
+        (void)pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+        (void)pthread_cond_init(&c->cv, &attr);
+        (void)pthread_condattr_destroy(&attr);
+    } else {
+        (void)pthread_cond_init(&c->cv, NULL);
+    }
+#endif
+}
+
+void cbm_cond_destroy(cbm_cond_t *c) {
+    (void)pthread_cond_destroy(&c->cv);
+}
+
+void cbm_cond_wait(cbm_cond_t *c, cbm_mutex_t *m) {
+    (void)pthread_cond_wait(&c->cv, &m->mtx);
+}
+
+bool cbm_cond_timedwait_ms(cbm_cond_t *c, cbm_mutex_t *m, uint32_t timeout_ms) {
+#ifdef __APPLE__
+    struct timespec rel = {
+        .tv_sec = (time_t)(timeout_ms / 1000U),
+        .tv_nsec = (long)((timeout_ms % 1000U) * 1000000UL),
+    };
+    return pthread_cond_timedwait_relative_np(&c->cv, &m->mtx, &rel) != ETIMEDOUT;
+#else
+    struct timespec ts = {0};
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+        return false;
+    }
+    ts.tv_sec += (time_t)(timeout_ms / 1000U);
+    ts.tv_nsec += (long)((timeout_ms % 1000U) * 1000000UL);
+    if (ts.tv_nsec >= 1000000000L) {
+        ts.tv_sec += 1;
+        ts.tv_nsec -= 1000000000L;
+    }
+    return pthread_cond_timedwait(&c->cv, &m->mtx, &ts) != ETIMEDOUT;
+#endif
+}
+
+void cbm_cond_signal(cbm_cond_t *c) {
+    (void)pthread_cond_signal(&c->cv);
+}
+
+void cbm_cond_broadcast(cbm_cond_t *c) {
+    (void)pthread_cond_broadcast(&c->cv);
 }
 
 #endif
