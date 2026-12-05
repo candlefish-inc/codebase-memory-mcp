@@ -7,7 +7,9 @@
 #ifndef CBM_COMPAT_THREAD_H
 #define CBM_COMPAT_THREAD_H
 
+#include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 /* ── Thread ───────────────────────────────────────────────────── */
 
@@ -62,6 +64,31 @@ void cbm_mutex_init(cbm_mutex_t *m);
 void cbm_mutex_lock(cbm_mutex_t *m);
 void cbm_mutex_unlock(cbm_mutex_t *m);
 void cbm_mutex_destroy(cbm_mutex_t *m);
+
+/* ── Condition variable ───────────────────────────────────────── */
+
+#ifdef _WIN32
+
+typedef struct {
+    CONDITION_VARIABLE cv;
+} cbm_cond_t;
+
+#else
+
+typedef struct {
+    pthread_cond_t cv;
+} cbm_cond_t;
+
+#endif
+
+void cbm_cond_init(cbm_cond_t *c);
+void cbm_cond_destroy(cbm_cond_t *c);
+void cbm_cond_wait(cbm_cond_t *c, cbm_mutex_t *m);
+/* Wait up to timeout_ms for a signal. Returns true if signaled or woken early,
+ * false if the timeout elapsed. */
+bool cbm_cond_timedwait_ms(cbm_cond_t *c, cbm_mutex_t *m, uint32_t timeout_ms);
+void cbm_cond_signal(cbm_cond_t *c);
+void cbm_cond_broadcast(cbm_cond_t *c);
 
 /* ── Aligned allocation ───────────────────────────────────────── */
 

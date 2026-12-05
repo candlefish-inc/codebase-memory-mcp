@@ -85,7 +85,8 @@ void cbm_daemon_runtime_service_set_ephemeral_linger_timeout_for_testing(uint32_
 
 enum {
     RUNTIME_MAX_CLIENTS_HARD = 64,
-    RUNTIME_ACCEPT_POLL_MS = 20,
+    RUNTIME_ACCEPT_POLL_MS = 1000,
+    RUNTIME_LINGER_ACCEPT_POLL_MS = 20,
     RUNTIME_WAIT_POLL_NS = 1000000,
     RUNTIME_WORKER_STACK_SIZE = 256 * 1024,
     /* Bounds the drain-before-close wait for a peer consuming its final
@@ -208,6 +209,7 @@ typedef struct {
 
 struct cbm_daemon_runtime_service {
     cbm_mutex_t mutex;
+    cbm_cond_t exit_cond;
     cbm_daemon_ipc_listener_t *listener;
     cbm_daemon_coordinator_t *coordinator;
     cbm_daemon_runtime_worker_t *workers;
@@ -1165,9 +1167,11 @@ static void runtime_service_begin_stopping_locked(cbm_daemon_runtime_service_t *
          * stop). Sessions dropped by the losing side of a race are
          * undiagnosable without naming which owner pulled the trigger. */
         cbm_log_info("daemon.runtime_stopping", "reason", reason ? reason : "unspecified");
+        cbm_daemon_ipc_listener_wake(service->listener);
     } else if (service->state == CBM_DAEMON_RUNTIME_SERVICE_STOPPING &&
                (service->stop_deadline_ms == 0 || deadline < service->stop_deadline_ms)) {
         service->stop_deadline_ms = deadline;
+        cbm_daemon_ipc_listener_wake(service->listener);
     }
     if (emergency) {
         service->emergency_stop = true;
@@ -1272,6 +1276,7 @@ static void runtime_worker_disconnect(cbm_daemon_runtime_worker_t *worker) {
             if (runtime_has_pending_hello_peer_locked(service, worker)) {
                 service->ephemeral_linger_deadline_ms =
                     runtime_deadline_after(runtime_ephemeral_linger_timeout_ms());
+                cbm_daemon_ipc_listener_wake(service->listener);
                 linger_armed = true;
             } else {
                 service->ephemeral_linger_deadline_ms = 0;
@@ -1634,6 +1639,7 @@ static void runtime_worker_finish(cbm_daemon_runtime_worker_t *worker) {
         service->active_connections--;
     }
     atomic_store_explicit(&worker->done, true, memory_order_release);
+    cbm_daemon_ipc_listener_wake(service->listener);
     cbm_mutex_unlock(&service->mutex);
 }
 
@@ -2256,6 +2262,7 @@ static bool runtime_service_can_exit(cbm_daemon_runtime_service_t *service, uint
         can_exit = drained || deadline_reached || service->emergency_stop;
         if (can_exit) {
             service->state = CBM_DAEMON_RUNTIME_SERVICE_EXITED;
+            cbm_cond_broadcast(&service->exit_cond);
         }
     }
     cbm_mutex_unlock(&service->mutex);
@@ -2268,6 +2275,7 @@ static void *runtime_accept_loop(void *opaque) {
         runtime_reap_completed_workers(service);
         cbm_mutex_lock(&service->mutex);
         cbm_daemon_runtime_service_state_t state = service->state;
+        uint64_t linger_deadline = service->ephemeral_linger_deadline_ms;
         cbm_mutex_unlock(&service->mutex);
         if (state == CBM_DAEMON_RUNTIME_SERVICE_EXITED) {
             break;
@@ -2287,9 +2295,11 @@ static void *runtime_accept_loop(void *opaque) {
          * no-op unless a last-committed-client linger is armed. */
         cbm_daemon_runtime_service_reconcile_lifetime(service);
 
+        uint32_t accept_timeout_ms =
+            linger_deadline != 0 ? RUNTIME_LINGER_ACCEPT_POLL_MS : RUNTIME_ACCEPT_POLL_MS;
         cbm_daemon_ipc_connection_t *connection = NULL;
         int accepted =
-            cbm_daemon_ipc_accept(service->listener, RUNTIME_ACCEPT_POLL_MS, &connection);
+            cbm_daemon_ipc_accept(service->listener, accept_timeout_ms, &connection);
         if (accepted == 1 && connection) {
             runtime_accept_connection(service, connection);
         } else if (accepted < 0) {
@@ -2300,7 +2310,10 @@ static void *runtime_accept_loop(void *opaque) {
         }
     }
     runtime_reap_completed_workers(service);
+    cbm_mutex_lock(&service->mutex);
     atomic_store_explicit(&service->accept_thread_done, true, memory_order_release);
+    cbm_cond_broadcast(&service->exit_cond);
+    cbm_mutex_unlock(&service->mutex);
     return NULL;
 }
 
@@ -2383,6 +2396,7 @@ static void runtime_service_destroy_unstarted(cbm_daemon_runtime_service_t *serv
         cbm_mutex_destroy(&service->workers[i].send_mutex);
     }
     free(service->workers);
+    cbm_cond_destroy(&service->exit_cond);
     cbm_mutex_destroy(&service->mutex);
     free(service);
 }
@@ -2427,6 +2441,7 @@ cbm_daemon_runtime_service_t *cbm_daemon_runtime_service_start_reserved(
     service->active_image = active_image;
     runtime_process_image_reference_init(&active_image);
     cbm_mutex_init(&service->mutex);
+    cbm_cond_init(&service->exit_cond);
     atomic_init(&service->accept_thread_done, false);
     service->worker_capacity = config->max_clients;
     service->workers = calloc(service->worker_capacity, sizeof(*service->workers));
@@ -2667,15 +2682,21 @@ bool cbm_daemon_runtime_service_wait_exited(cbm_daemon_runtime_service_t *servic
         return false;
     }
     uint64_t deadline = runtime_deadline_after(timeout_ms);
+    cbm_mutex_lock(&service->mutex);
     for (;;) {
-        if (cbm_daemon_runtime_service_state(service) == CBM_DAEMON_RUNTIME_SERVICE_EXITED &&
+        if (service->state == CBM_DAEMON_RUNTIME_SERVICE_EXITED &&
             atomic_load_explicit(&service->accept_thread_done, memory_order_acquire)) {
+            cbm_mutex_unlock(&service->mutex);
             return true;
         }
-        if (cbm_now_ms() >= deadline) {
+        uint64_t now_ms = cbm_now_ms();
+        if (now_ms >= deadline) {
+            cbm_mutex_unlock(&service->mutex);
             return false;
         }
-        runtime_wait_tick(deadline);
+        uint64_t remaining_ms = deadline - now_ms;
+        uint32_t wait_ms = remaining_ms > UINT32_MAX ? UINT32_MAX : (uint32_t)remaining_ms;
+        (void)cbm_cond_timedwait_ms(&service->exit_cond, &service->mutex, wait_ms);
     }
 }
 
@@ -2732,6 +2753,7 @@ bool cbm_daemon_runtime_service_free(cbm_daemon_runtime_service_t *service) {
         cbm_mutex_destroy(&service->workers[i].send_mutex);
     }
     free(service->workers);
+    cbm_cond_destroy(&service->exit_cond);
     cbm_mutex_destroy(&service->mutex);
     free(service);
     return true;

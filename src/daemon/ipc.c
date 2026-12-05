@@ -475,6 +475,8 @@ struct cbm_daemon_ipc_lifetime_reservation {
 
 struct cbm_daemon_ipc_listener {
     int fd;
+    int wake_read_fd;
+    int wake_write_fd;
     int dir_fd;
     char *runtime_dir;
     dev_t dir_device;
@@ -2931,6 +2933,21 @@ cbm_daemon_ipc_listener_t *cbm_daemon_ipc_listen_reserved(
         return NULL;
     }
     listener->fd = fd;
+    listener->wake_read_fd = -1;
+    listener->wake_write_fd = -1;
+    int wake_fds[2] = {-1, -1};
+    if (pipe(wake_fds) == 0 && fd_set_cloexec(wake_fds[0]) && fd_set_cloexec(wake_fds[1]) &&
+        fd_set_nonblocking(wake_fds[0]) && fd_set_nonblocking(wake_fds[1])) {
+        listener->wake_read_fd = wake_fds[0];
+        listener->wake_write_fd = wake_fds[1];
+    } else {
+        if (wake_fds[0] >= 0) {
+            (void)close(wake_fds[0]);
+        }
+        if (wake_fds[1] >= 0) {
+            (void)close(wake_fds[1]);
+        }
+    }
     listener->dir_fd = dup(endpoint->dir_fd);
     listener->runtime_dir = string_copy(endpoint->runtime_dir);
     listener->dir_device = endpoint->dir_device;
@@ -2948,6 +2965,12 @@ cbm_daemon_ipc_listener_t *cbm_daemon_ipc_listen_reserved(
                           listener->dir_fd < 0 ? errno : ENOMEM, NULL);
         if (listener->dir_fd >= 0) {
             (void)close(listener->dir_fd);
+        }
+        if (listener->wake_read_fd >= 0) {
+            (void)close(listener->wake_read_fd);
+        }
+        if (listener->wake_write_fd >= 0) {
+            (void)close(listener->wake_write_fd);
         }
         (void)close(fd);
         free(listener->runtime_dir);
@@ -3197,6 +3220,15 @@ static void posix_listener_artifacts_remove_if_matches(cbm_daemon_ipc_listener_t
     (void)posix_directory_sync(listener->dir_fd);
 }
 
+void cbm_daemon_ipc_listener_wake(cbm_daemon_ipc_listener_t *listener) {
+    if (!listener || listener->wake_write_fd < 0) {
+        return;
+    }
+    uint8_t signal_byte = 1;
+    ssize_t written = write(listener->wake_write_fd, &signal_byte, sizeof(signal_byte));
+    (void)written;
+}
+
 void cbm_daemon_ipc_listener_close(cbm_daemon_ipc_listener_t *listener) {
     if (!listener) {
         return;
@@ -3204,6 +3236,14 @@ void cbm_daemon_ipc_listener_close(cbm_daemon_ipc_listener_t *listener) {
     if (listener->fd >= 0) {
         (void)close(listener->fd);
         listener->fd = -1;
+    }
+    if (listener->wake_read_fd >= 0) {
+        (void)close(listener->wake_read_fd);
+        listener->wake_read_fd = -1;
+    }
+    if (listener->wake_write_fd >= 0) {
+        (void)close(listener->wake_write_fd);
+        listener->wake_write_fd = -1;
     }
     if (listener->dir_fd >= 0) {
         posix_listener_artifacts_remove_if_matches(listener);
@@ -3230,7 +3270,44 @@ int cbm_daemon_ipc_accept(cbm_daemon_ipc_listener_t *listener, uint32_t timeout_
     }
     uint64_t deadline_ms = ipc_deadline_after(timeout_ms);
     for (;;) {
-        int ready = poll_until(listener->fd, POLLIN, deadline_ms);
+        int ready = 0;
+        if (listener->wake_read_fd >= 0) {
+            for (;;) {
+                struct pollfd descriptors[2] = {
+                    {.fd = listener->fd, .events = POLLIN, .revents = 0},
+                    {.fd = listener->wake_read_fd, .events = POLLIN, .revents = 0},
+                };
+                int wait_ms =
+                    deadline_ms == UINT64_MAX ? -1 : deadline_remaining_ms(deadline_ms);
+                int polled = poll(descriptors, 2, wait_ms);
+                if (polled > 0) {
+                    if ((descriptors[1].revents & POLLIN) != 0) {
+                        uint8_t drain[32];
+                        while (read(listener->wake_read_fd, drain, sizeof(drain)) > 0) {}
+                    }
+                    if ((descriptors[0].revents & POLLIN) != 0) {
+                        ready = 1;
+                        break;
+                    }
+                    if (descriptors[0].revents != 0) {
+                        ready = -1;
+                        break;
+                    }
+                    ready = 0;
+                    break;
+                }
+                if (polled == 0) {
+                    ready = 0;
+                    break;
+                }
+                if (errno != EINTR) {
+                    ready = -1;
+                    break;
+                }
+            }
+        } else {
+            ready = poll_until(listener->fd, POLLIN, deadline_ms);
+        }
         if (ready != 1) {
             return ready;
         }
@@ -3842,6 +3919,7 @@ struct cbm_daemon_ipc_listener {
      * worse, attached to an orphaned pipe object no server will ever read,
      * silently absorbing their HELLO until their own timeout expires. */
     HANDLE connect_event;
+    HANDLE wake_event;
     OVERLAPPED connect_overlapped;
     bool connect_pending;
     cbm_daemon_ipc_lifetime_reservation_t *lifetime_reservation;
@@ -5917,6 +5995,7 @@ cbm_daemon_ipc_listener_t *cbm_daemon_ipc_listen_reserved(
     listener->pipe_name = wide_copy(generation->pipe_name);
     listener->pipe = INVALID_HANDLE_VALUE;
     listener->first_instance = true;
+    listener->wake_event = CreateEventW(NULL, FALSE, FALSE, NULL);
     listener->lifetime_reservation = lifetime_reservation;
     if (!listener->pipe_name) {
         listener->lifetime_reservation = NULL;
@@ -5958,6 +6037,12 @@ cbm_daemon_ipc_listener_t *cbm_daemon_ipc_listen(const cbm_daemon_ipc_endpoint_t
     return listener;
 }
 
+void cbm_daemon_ipc_listener_wake(cbm_daemon_ipc_listener_t *listener) {
+    if (listener && listener->wake_event) {
+        (void)SetEvent(listener->wake_event);
+    }
+}
+
 void cbm_daemon_ipc_listener_close(cbm_daemon_ipc_listener_t *listener) {
     if (!listener) {
         return;
@@ -5969,6 +6054,9 @@ void cbm_daemon_ipc_listener_close(cbm_daemon_ipc_listener_t *listener) {
     }
     if (listener->connect_event) {
         (void)CloseHandle(listener->connect_event);
+    }
+    if (listener->wake_event) {
+        (void)CloseHandle(listener->wake_event);
     }
     cbm_daemon_ipc_lifetime_reservation_release(listener->lifetime_reservation);
     ipc_participant_guard_release_complete(&listener->participant_guard);
@@ -6131,8 +6219,14 @@ int cbm_daemon_ipc_accept(cbm_daemon_ipc_listener_t *listener, uint32_t timeout_
     }
 
     if (listener->connect_pending) {
-        DWORD wait = WaitForSingleObject(listener->connect_event, timeout_ms);
-        if (wait == WAIT_TIMEOUT) {
+        DWORD wait;
+        if (listener->wake_event) {
+            HANDLE handles[2] = {listener->connect_event, listener->wake_event};
+            wait = WaitForMultipleObjects(2, handles, FALSE, timeout_ms);
+        } else {
+            wait = WaitForSingleObject(listener->connect_event, timeout_ms);
+        }
+        if (wait == WAIT_TIMEOUT || wait == WAIT_OBJECT_0 + 1) {
             /* Keep the instance and its pending connect armed: a listening
              * pipe must stay available for clients between polls. */
             return 0;
