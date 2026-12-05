@@ -10,7 +10,7 @@
 # Pinned by digest (supply-chain: no floating tags). This is the multi-arch
 # manifest-list digest of mstorsjo/llvm-mingw:latest as of 2026-07-23; bump
 # deliberately by re-resolving the digest, never back to a bare tag.
-FROM mstorsjo/llvm-mingw:latest@sha256:5cbf421906f889e01c8d4005787474e302df6daa197286ebf212d419024966af
+FROM mstorsjo/llvm-mingw:latest@sha256:069f854f06ad67c965ae0760a3f183787572bf8c4e177d33ca413bbf36779475
 
 # curl+zstd are required (zlib sysroot fetch below). Wine is BEST-EFFORT: it
 # only runs the .exe, and its i386 packages are unavailable on an arm64 Docker
