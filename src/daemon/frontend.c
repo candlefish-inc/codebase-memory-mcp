@@ -332,8 +332,8 @@ static bool frontend_pop_begin(frontend_state_t *state, frontend_item_t *item) {
             cbm_daemon_runtime_application_token_t request_token =
                 CBM_DAEMON_RUNTIME_APPLICATION_TOKEN_INVALID;
             bool token_ready =
-                queued->cancelled || cbm_daemon_runtime_client_application_token_reserve(
-                                         state->client, &request_token);
+                queued->cancelled ||
+                cbm_daemon_runtime_client_application_token_reserve(state->client, &request_token);
             if (!token_ready) {
                 state->failed = true;
                 state->stopping = true;

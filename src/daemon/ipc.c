@@ -3277,8 +3277,7 @@ int cbm_daemon_ipc_accept(cbm_daemon_ipc_listener_t *listener, uint32_t timeout_
                     {.fd = listener->fd, .events = POLLIN, .revents = 0},
                     {.fd = listener->wake_read_fd, .events = POLLIN, .revents = 0},
                 };
-                int wait_ms =
-                    deadline_ms == UINT64_MAX ? -1 : deadline_remaining_ms(deadline_ms);
+                int wait_ms = deadline_ms == UINT64_MAX ? -1 : deadline_remaining_ms(deadline_ms);
                 int polled = poll(descriptors, 2, wait_ms);
                 if (polled > 0) {
                     if ((descriptors[1].revents & POLLIN) != 0) {

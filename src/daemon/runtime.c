@@ -2298,8 +2298,7 @@ static void *runtime_accept_loop(void *opaque) {
         uint32_t accept_timeout_ms =
             linger_deadline != 0 ? RUNTIME_LINGER_ACCEPT_POLL_MS : RUNTIME_ACCEPT_POLL_MS;
         cbm_daemon_ipc_connection_t *connection = NULL;
-        int accepted =
-            cbm_daemon_ipc_accept(service->listener, accept_timeout_ms, &connection);
+        int accepted = cbm_daemon_ipc_accept(service->listener, accept_timeout_ms, &connection);
         if (accepted == 1 && connection) {
             runtime_accept_connection(service, connection);
         } else if (accepted < 0) {
