@@ -1602,11 +1602,7 @@ static bool runtime_worker_handle_disconnect(cbm_daemon_runtime_worker_t *worker
     worker->final_response_inflight = true;
     cbm_mutex_unlock(&service->mutex);
     runtime_worker_disconnect(worker);
-    bool sent = runtime_worker_send_status(worker, CBM_DAEMON_RUNTIME_OP_DISCONNECT, true);
-    cbm_mutex_lock(&service->mutex);
-    worker->final_response_inflight = false;
-    cbm_mutex_unlock(&service->mutex);
-    return sent;
+    return runtime_worker_send_status(worker, CBM_DAEMON_RUNTIME_OP_DISCONNECT, true);
 }
 
 static void runtime_worker_finish(cbm_daemon_runtime_worker_t *worker) {
@@ -1631,6 +1627,7 @@ static void runtime_worker_finish(cbm_daemon_runtime_worker_t *worker) {
         cbm_daemon_ipc_connection_drain(worker->connection, RUNTIME_WORKER_DRAIN_TIMEOUT_MS);
     }
     cbm_mutex_lock(&service->mutex);
+    worker->final_response_inflight = false;
     if (worker->connection) {
         cbm_daemon_ipc_connection_close(worker->connection);
         worker->connection = NULL;
@@ -2031,9 +2028,6 @@ static void *runtime_connection_worker(void *opaque) {
             cbm_mutex_unlock(&service->mutex);
             runtime_worker_disconnect(worker);
             (void)runtime_send_hello_response(worker->connection, &hello_result);
-            cbm_mutex_lock(&service->mutex);
-            worker->final_response_inflight = false;
-            cbm_mutex_unlock(&service->mutex);
             runtime_worker_finish(worker);
             return NULL;
         }
@@ -2050,9 +2044,6 @@ static void *runtime_connection_worker(void *opaque) {
         cbm_mutex_unlock(&service->mutex);
         runtime_worker_disconnect(worker);
         (void)runtime_send_hello_response(worker->connection, &hello_result);
-        cbm_mutex_lock(&service->mutex);
-        worker->final_response_inflight = false;
-        cbm_mutex_unlock(&service->mutex);
         runtime_worker_finish(worker);
         return NULL;
     }
