@@ -73,10 +73,17 @@ typedef struct {
     CONDITION_VARIABLE cv;
 } cbm_cond_t;
 
+#elif defined(__APPLE__)
+
+typedef struct {
+    pthread_cond_t cv;
+} cbm_cond_t;
+
 #else
 
 typedef struct {
     pthread_cond_t cv;
+    bool monotonic;
 } cbm_cond_t;
 
 #endif
