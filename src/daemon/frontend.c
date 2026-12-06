@@ -285,6 +285,7 @@ static bool frontend_should_stop(frontend_state_t *state) {
 static void frontend_worker_mark_done(frontend_state_t *state) {
     cbm_mutex_lock(&state->mutex);
     state->worker_done = true;
+    cbm_cond_broadcast(&state->queue_cond);
     cbm_mutex_unlock(&state->mutex);
 }
 
@@ -524,9 +525,9 @@ static void *frontend_worker(void *opaque) {
         }
         free(response);
         bool expected_stop = failed && frontend_should_stop(state);
+        atomic_fetch_add_explicit(&state->completed_items, 1, memory_order_release);
         frontend_end_request(state, failed && !expected_stop);
         frontend_item_free(&item);
-        atomic_fetch_add_explicit(&state->completed_items, 1, memory_order_release);
         if (failed) {
             if (!expected_stop) {
                 /* A failed daemon transport cannot wake a thread blocked in
@@ -732,15 +733,23 @@ int cbm_daemon_frontend_mcp_run(cbm_daemon_runtime_client_t *client,
          * intermittently lost their tail responses. */
         uint64_t drained = atomic_load_explicit(&state.completed_items, memory_order_acquire);
         uint64_t drain_deadline = cbm_now_ms() + FRONTEND_EOF_DRAIN_MS;
-        while (!frontend_worker_is_done(&state) && cbm_now_ms() < drain_deadline) {
-            cbm_usleep(FRONTEND_WAIT_US);
+        cbm_mutex_lock(&state.mutex);
+        while (!state.worker_done) {
             uint64_t now_drained =
                 atomic_load_explicit(&state.completed_items, memory_order_acquire);
             if (now_drained != drained) {
                 drained = now_drained;
                 drain_deadline = cbm_now_ms() + FRONTEND_EOF_DRAIN_MS;
             }
+            uint64_t now_ms = cbm_now_ms();
+            if (now_ms >= drain_deadline) {
+                break;
+            }
+            uint64_t remaining_ms = drain_deadline - now_ms;
+            uint32_t wait_ms = remaining_ms > UINT32_MAX ? UINT32_MAX : (uint32_t)remaining_ms;
+            (void)cbm_cond_timedwait_ms(&state.queue_cond, &state.mutex, wait_ms);
         }
+        cbm_mutex_unlock(&state.mutex);
     }
     if (!close_begun) {
         close_begun = frontend_stop_begin(&state);

@@ -3225,8 +3225,10 @@ void cbm_daemon_ipc_listener_wake(cbm_daemon_ipc_listener_t *listener) {
         return;
     }
     uint8_t signal_byte = 1;
-    ssize_t written = write(listener->wake_write_fd, &signal_byte, sizeof(signal_byte));
-    (void)written;
+    ssize_t written;
+    do {
+        written = write(listener->wake_write_fd, &signal_byte, sizeof(signal_byte));
+    } while (written < 0 && errno == EINTR);
 }
 
 void cbm_daemon_ipc_listener_close(cbm_daemon_ipc_listener_t *listener) {
@@ -3282,7 +3284,20 @@ int cbm_daemon_ipc_accept(cbm_daemon_ipc_listener_t *listener, uint32_t timeout_
                 if (polled > 0) {
                     if ((descriptors[1].revents & POLLIN) != 0) {
                         uint8_t drain[32];
-                        while (read(listener->wake_read_fd, drain, sizeof(drain)) > 0) {}
+                        for (;;) {
+                            ssize_t drained = read(listener->wake_read_fd, drain, sizeof(drain));
+                            if (drained > 0) {
+                                continue;
+                            }
+                            if (drained < 0 && errno == EINTR) {
+                                continue;
+                            }
+                            break;
+                        }
+                    }
+                    if ((descriptors[1].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+                        (void)close(listener->wake_read_fd);
+                        listener->wake_read_fd = -1;
                     }
                     if ((descriptors[0].revents & POLLIN) != 0) {
                         ready = 1;

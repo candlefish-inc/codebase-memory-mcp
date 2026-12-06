@@ -1331,6 +1331,11 @@ static bool runtime_worker_admit(cbm_daemon_runtime_worker_t *worker,
             service->admitted_total++;
         }
     }
+    if (client_id == CBM_DAEMON_CLIENT_ID_INVALID) {
+        /* Protect the stopping-rejection response and drain from immediate
+         * runtime_service_interrupt_connections while STOPPING is active. */
+        worker->final_response_inflight = true;
+    }
     cbm_mutex_unlock(&service->mutex);
     *client_id_out = client_id;
     return client_id != CBM_DAEMON_CLIENT_ID_INVALID;
@@ -1725,6 +1730,11 @@ static void runtime_worker_handle_status(cbm_daemon_runtime_worker_t *worker,
         (void)snprintf((char *)response + 109U, 12U, "%s",
                        service->identity.semantic_version ? service->identity.semantic_version
                                                           : "");
+        worker->final_response_inflight = true;
+        cbm_mutex_unlock(&service->mutex);
+    } else {
+        cbm_mutex_lock(&service->mutex);
+        worker->final_response_inflight = true;
         cbm_mutex_unlock(&service->mutex);
     }
     (void)runtime_worker_send_frame(worker, CBM_DAEMON_FRAME_RESPONSE, CBM_DAEMON_RUNTIME_OP_STATUS,
@@ -1799,7 +1809,6 @@ static void runtime_worker_handle_stop(cbm_daemon_runtime_worker_t *worker, cons
         cbm_daemon_runtime_service_t *stop_service = worker->service;
         runtime_worker_finish(worker);
         cbm_mutex_lock(&stop_service->mutex);
-        worker->final_response_inflight = false;
         stop_service->activation_response_inflight = false;
         cbm_mutex_unlock(&stop_service->mutex);
         runtime_service_interrupt_connections(stop_service);
@@ -1877,7 +1886,6 @@ static void runtime_worker_handle_activation_shutdown(cbm_daemon_runtime_worker_
          * the accept loop can finish any stragglers. */
         runtime_worker_finish(worker);
         cbm_mutex_lock(&service->mutex);
-        worker->final_response_inflight = false;
         service->activation_response_inflight = false;
         cbm_mutex_unlock(&service->mutex);
         runtime_service_interrupt_connections(service);
@@ -1948,6 +1956,9 @@ static void *runtime_connection_worker(void *opaque) {
              * durable startup-conflict diagnostic. */
             cbm_log_error("daemon.conflict_log_append_failed", "path", service->conflict_log_path);
         }
+        cbm_mutex_lock(&service->mutex);
+        worker->final_response_inflight = true;
+        cbm_mutex_unlock(&service->mutex);
         (void)runtime_send_hello_response(worker->connection, &hello_result);
         runtime_worker_finish(worker);
         return NULL;
@@ -2006,6 +2017,9 @@ static void *runtime_connection_worker(void *opaque) {
                        "CBM daemon rejected this client: fingerprint_mismatch. The client binary "
                        "must match the running daemon's build; close CBM sessions (or run "
                        "'daemon stop') and retry with one consistent install.");
+        cbm_mutex_lock(&service->mutex);
+        worker->final_response_inflight = true;
+        cbm_mutex_unlock(&service->mutex);
         (void)runtime_send_hello_response(worker->connection, &hello_result);
         runtime_worker_finish(worker);
         return NULL;

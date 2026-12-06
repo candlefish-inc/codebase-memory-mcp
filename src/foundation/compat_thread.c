@@ -262,10 +262,10 @@ void cbm_cond_wait(cbm_cond_t *c, cbm_mutex_t *m) {
 }
 
 bool cbm_cond_timedwait_ms(cbm_cond_t *c, cbm_mutex_t *m, uint32_t timeout_ms) {
-    if (SleepConditionVariableCS(&c->cv, &m->cs, timeout_ms) != 0) {
-        return true;
-    }
-    return GetLastError() != ERROR_TIMEOUT;
+    /* On Windows INFINITE == 0xFFFFFFFF == UINT32_MAX; clamp so a finite
+     * caller timeout can never turn into an unbounded wait. */
+    DWORD wait_ms = timeout_ms == INFINITE ? (INFINITE - 1U) : (DWORD)timeout_ms;
+    return SleepConditionVariableCS(&c->cv, &m->cs, wait_ms) != 0;
 }
 
 void cbm_cond_signal(cbm_cond_t *c) {
@@ -304,14 +304,18 @@ void cbm_cond_init(cbm_cond_t *c) {
 #ifdef __APPLE__
     (void)pthread_cond_init(&c->cv, NULL);
 #else
+    c->monotonic = false;
     pthread_condattr_t attr;
     if (pthread_condattr_init(&attr) == 0) {
-        (void)pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
-        (void)pthread_cond_init(&c->cv, &attr);
+        if (pthread_condattr_setclock(&attr, CLOCK_MONOTONIC) == 0 &&
+            pthread_cond_init(&c->cv, &attr) == 0) {
+            c->monotonic = true;
+            (void)pthread_condattr_destroy(&attr);
+            return;
+        }
         (void)pthread_condattr_destroy(&attr);
-    } else {
-        (void)pthread_cond_init(&c->cv, NULL);
     }
+    (void)pthread_cond_init(&c->cv, NULL);
 #endif
 }
 
@@ -329,10 +333,11 @@ bool cbm_cond_timedwait_ms(cbm_cond_t *c, cbm_mutex_t *m, uint32_t timeout_ms) {
         .tv_sec = (time_t)(timeout_ms / 1000U),
         .tv_nsec = (long)((timeout_ms % 1000U) * 1000000UL),
     };
-    return pthread_cond_timedwait_relative_np(&c->cv, &m->mtx, &rel) != ETIMEDOUT;
+    return pthread_cond_timedwait_relative_np(&c->cv, &m->mtx, &rel) == 0;
 #else
     struct timespec ts = {0};
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+    clockid_t clock_id = c->monotonic ? CLOCK_MONOTONIC : CLOCK_REALTIME;
+    if (clock_gettime(clock_id, &ts) != 0) {
         return false;
     }
     ts.tv_sec += (time_t)(timeout_ms / 1000U);
@@ -341,7 +346,7 @@ bool cbm_cond_timedwait_ms(cbm_cond_t *c, cbm_mutex_t *m, uint32_t timeout_ms) {
         ts.tv_sec += 1;
         ts.tv_nsec -= 1000000000L;
     }
-    return pthread_cond_timedwait(&c->cv, &m->mtx, &ts) != ETIMEDOUT;
+    return pthread_cond_timedwait(&c->cv, &m->mtx, &ts) == 0;
 #endif
 }
 

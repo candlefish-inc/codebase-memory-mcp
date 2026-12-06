@@ -5081,6 +5081,88 @@ TEST(daemon_runtime_stop_refuses_while_committed_clients_exist) {
     PASS();
 }
 
+typedef struct {
+    const cbm_daemon_ipc_endpoint_t *endpoint;
+    const cbm_daemon_build_identity_t *identity;
+    atomic_uint_fast32_t *completed_cycles;
+} runtime_storm_client_arg_t;
+
+static void *runtime_storm_client_fn(void *opaque) {
+    runtime_storm_client_arg_t *arg = opaque;
+    for (int iter = 0; iter < 4; iter++) {
+        cbm_daemon_runtime_connect_result_t result = {0};
+        cbm_daemon_runtime_client_t *client = cbm_daemon_runtime_client_connect(
+            arg->endpoint, arg->identity, RUNTIME_TEST_TIMEOUT_MS, &result);
+        if (!client) {
+            return NULL;
+        }
+        if (!cbm_daemon_runtime_client_close(client, RUNTIME_TEST_TIMEOUT_MS)) {
+            return NULL;
+        }
+        atomic_fetch_add_explicit(arg->completed_cycles, 1, memory_order_release);
+    }
+    return NULL;
+}
+
+TEST(daemon_runtime_rapid_connect_disconnect_storm_exits_cleanly) {
+    cbm_daemon_build_identity_t identity =
+        runtime_test_identity("2.4.0", runtime_test_self_build());
+    runtime_test_fixture_t fixture;
+    /* Headroom above anchor + storm threads avoids transient capacity rejection
+     * while an immediately-reconnecting thread races the accept loop reaping its
+     * prior worker slot. */
+    bool started = runtime_test_fixture_start_limited(&fixture, "connect-storm", &identity, 24);
+    cbm_daemon_runtime_connect_result_t anchor_result = {0};
+    cbm_daemon_runtime_client_t *anchor =
+        started ? cbm_daemon_runtime_client_connect(fixture.endpoint, &identity,
+                                                    RUNTIME_TEST_TIMEOUT_MS, &anchor_result)
+                : NULL;
+
+    enum { STORM_CLIENTS = 6, STORM_ITERS = 4 };
+    atomic_uint_fast32_t completed_cycles;
+    atomic_init(&completed_cycles, 0);
+    runtime_storm_client_arg_t arg = {
+        .endpoint = fixture.endpoint,
+        .identity = &identity,
+        .completed_cycles = &completed_cycles,
+    };
+    cbm_thread_t threads[STORM_CLIENTS];
+    bool thread_started[STORM_CLIENTS] = {false};
+    for (int i = 0; anchor && i < STORM_CLIENTS; i++) {
+        thread_started[i] = cbm_thread_create(&threads[i], 0, runtime_storm_client_fn, &arg) == 0;
+    }
+    bool all_started = anchor != NULL;
+    bool all_joined = true;
+    for (int i = 0; i < STORM_CLIENTS; i++) {
+        if (!thread_started[i]) {
+            all_started = false;
+            continue;
+        }
+        if (cbm_thread_join(&threads[i]) != 0) {
+            all_joined = false;
+        }
+    }
+    uint64_t exit_start_ms = cbm_now_ms();
+    bool anchor_closed =
+        anchor != NULL && cbm_daemon_runtime_client_close(anchor, RUNTIME_TEST_TIMEOUT_MS);
+    bool exited = anchor_closed &&
+                  cbm_daemon_runtime_service_wait_exited(fixture.service, RUNTIME_TEST_TIMEOUT_MS);
+    uint64_t exit_elapsed_ms = cbm_now_ms() - exit_start_ms;
+    runtime_test_fixture_finish(&fixture);
+
+    ASSERT_TRUE(started);
+    ASSERT_TRUE(anchor != NULL);
+    ASSERT_TRUE(all_started);
+    ASSERT_TRUE(all_joined);
+    ASSERT_EQ(atomic_load_explicit(&completed_cycles, memory_order_acquire),
+              (uint32_t)(STORM_CLIENTS * STORM_ITERS));
+    ASSERT_TRUE(anchor_closed);
+    ASSERT_TRUE(exited);
+    /* Must wake listener promptly rather than waiting for the 1000 ms idle accept poll. */
+    ASSERT_TRUE(exit_elapsed_ms < 800U);
+    PASS();
+}
+
 SUITE(daemon_runtime) {
     RUN_TEST(daemon_runtime_permanent_service_survives_last_disconnect_until_stop);
     RUN_TEST(daemon_runtime_stop_refuses_while_committed_clients_exist);
@@ -5146,4 +5228,5 @@ SUITE(daemon_runtime) {
     RUN_TEST(daemon_runtime_mute_endpoint_holder_pid_is_reported);
     RUN_TEST(daemon_runtime_application_busy_cap_and_malformed_are_isolated);
     RUN_TEST(daemon_runtime_malformed_and_zero_cancel_close_only_offending_connections);
+    RUN_TEST(daemon_runtime_rapid_connect_disconnect_storm_exits_cleanly);
 }

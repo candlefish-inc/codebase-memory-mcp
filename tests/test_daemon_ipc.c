@@ -5400,6 +5400,107 @@ TEST(daemon_ipc_listener_wake_interrupts_accept) {
     PASS();
 }
 
+typedef struct {
+    cbm_mutex_t *mutex;
+    cbm_cond_t *cond;
+    bool *signaled;
+} cond_boundary_arg_t;
+
+static void *cond_boundary_signaler_fn(void *opaque) {
+    cond_boundary_arg_t *arg = opaque;
+    cbm_usleep(30 * 1000);
+    cbm_mutex_lock(arg->mutex);
+    *arg->signaled = true;
+    cbm_cond_signal(arg->cond);
+    cbm_mutex_unlock(arg->mutex);
+    return NULL;
+}
+
+TEST(daemon_ipc_cond_timedwait_boundaries_and_wake_burst) {
+    cbm_mutex_t mutex;
+    cbm_cond_t cond;
+    cbm_mutex_init(&mutex);
+    cbm_cond_init(&cond);
+
+    /* timeout_ms = 0 must time out immediately and return false. */
+    cbm_mutex_lock(&mutex);
+    bool zero_woke = cbm_cond_timedwait_ms(&cond, &mutex, 0);
+    uint64_t short_start_ms = cbm_now_ms();
+    bool short_woke = cbm_cond_timedwait_ms(&cond, &mutex, 25);
+    uint64_t short_elapsed_ms = cbm_now_ms() - short_start_ms;
+    cbm_mutex_unlock(&mutex);
+
+    /* timeout_ms = UINT32_MAX must not overflow/error/spin and must wake cleanly
+     * when signaled (and on Windows must clamp away from INFINITE). */
+    bool signaled = false;
+    cond_boundary_arg_t sig_arg = {.mutex = &mutex, .cond = &cond, .signaled = &signaled};
+    cbm_thread_t signaler;
+    bool sig_started = cbm_thread_create(&signaler, 0, cond_boundary_signaler_fn, &sig_arg) == 0;
+    uint64_t max_start_ms = cbm_now_ms();
+    bool max_woke = false;
+    if (sig_started) {
+        cbm_mutex_lock(&mutex);
+        while (!signaled) {
+            max_woke = cbm_cond_timedwait_ms(&cond, &mutex, UINT32_MAX);
+        }
+        cbm_mutex_unlock(&mutex);
+    }
+    uint64_t max_elapsed_ms = cbm_now_ms() - max_start_ms;
+    bool sig_joined = sig_started && cbm_thread_join(&signaler) == 0;
+
+    cbm_cond_destroy(&cond);
+    cbm_mutex_destroy(&mutex);
+
+    /* Repeated rapid listener wakes must remain non-blocking and drain cleanly. */
+    static const char key[] = "1829000000000002";
+    char parent[TEST_PATH_CAP] = {0};
+    cbm_daemon_ipc_endpoint_t *endpoint = NULL;
+    cbm_daemon_ipc_listener_t *listener = NULL;
+    cbm_daemon_ipc_connection_t *connection = NULL;
+    bool parent_ok = ipc_test_parent_new(parent, "listener-wake-burst");
+    if (parent_ok) {
+        endpoint = cbm_daemon_ipc_endpoint_new(key, parent);
+    }
+    if (endpoint) {
+        listener = cbm_daemon_ipc_listen(endpoint);
+    }
+    if (listener) {
+        for (int i = 0; i < 128; i++) {
+            cbm_daemon_ipc_listener_wake(listener);
+        }
+    }
+    uint64_t burst_start_ms = cbm_now_ms();
+    int burst_accepted = listener ? cbm_daemon_ipc_accept(listener, 5000, &connection) : -1;
+    uint64_t burst_elapsed_ms = cbm_now_ms() - burst_start_ms;
+    /* Subsequent accept after draining the burst must actually wait its timeout. */
+    uint64_t quiet_start_ms = cbm_now_ms();
+    int quiet_accepted = listener ? cbm_daemon_ipc_accept(listener, 40, &connection) : -1;
+    uint64_t quiet_elapsed_ms = cbm_now_ms() - quiet_start_ms;
+
+    cbm_daemon_ipc_connection_close(connection);
+    cbm_daemon_ipc_listener_close(listener);
+    cbm_daemon_ipc_endpoint_free(endpoint);
+    th_cleanup(parent_ok ? parent : NULL);
+
+    ASSERT_FALSE(zero_woke);
+    ASSERT_FALSE(short_woke);
+    ASSERT_TRUE(short_elapsed_ms >= 10U);
+    ASSERT_TRUE(sig_started);
+    ASSERT_TRUE(sig_joined);
+    ASSERT_TRUE(signaled);
+    ASSERT_TRUE(max_woke);
+    ASSERT_TRUE(max_elapsed_ms < 2000U);
+    ASSERT_TRUE(parent_ok);
+    ASSERT_TRUE(endpoint != NULL);
+    ASSERT_TRUE(listener != NULL);
+    ASSERT_EQ(burst_accepted, 0);
+    ASSERT_TRUE(burst_elapsed_ms < 500U);
+    ASSERT_EQ(quiet_accepted, 0);
+    ASSERT_TRUE(quiet_elapsed_ms >= 20U);
+    ASSERT_TRUE(connection == NULL);
+    PASS();
+}
+
 SUITE(daemon_ipc) {
     RUN_TEST(daemon_ipc_pending_timeout_race_returns_completed_io);
     RUN_TEST(daemon_ipc_pending_wait_failure_cancels_and_drains);
@@ -5439,6 +5540,7 @@ SUITE(daemon_ipc) {
     RUN_TEST(daemon_ipc_windows_startup_release_retains_retry_authority);
     RUN_TEST(daemon_ipc_frame_timeout_poisons_connection);
     RUN_TEST(daemon_ipc_listener_wake_interrupts_accept);
+    RUN_TEST(daemon_ipc_cond_timedwait_boundaries_and_wake_burst);
 #ifndef _WIN32
     RUN_TEST(daemon_ipc_posix_group_writable_ancestor_is_admitted_issue1537);
     RUN_TEST(daemon_ipc_posix_world_writable_ancestor_still_refused_issue1537);
