@@ -10,7 +10,7 @@
 # glibc-FLOOR assertion silently drifts to whatever ubuntu:22.04 points at, and
 # a floor that moves is not a floor. (Scorecard PinnedDependenciesID #76 — this
 # was the one image the pinning pass missed.)
-FROM ubuntu:22.04@sha256:0e0a0fc6d18feda9db1590da249ac93e8d5abfea8f4c3c0c849ce512b5ef8982
+FROM ubuntu:25.10@sha256:7cc5e35f6567ee8c66d2abb4aab0fd866669e6207c237c3a8f0947a5c7f17092
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         bash \
