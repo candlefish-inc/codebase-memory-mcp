@@ -1,11 +1,13 @@
-# DCO enforcement — every commit on every branch must carry a Signed-off-by
-# trailer matching its author (Developer Certificate of Origin 1.1, see DCO).
-# Runs on all pushes and pull requests; scripts/check-dco.sh holds the rules.
+# Upstream-only workflow disabled on this fork (candlefish-inc/codebase-memory-mcp,
+# forked from DeusData/codebase-memory-mcp).
+#
+# DCO 1.1 is upstream's external-contributor sign-off gate. This repository is
+# Candlefish's internal fork (the only repo in candlefish-inc carrying dco.yml)
+# and does not require DCO trailers on commits.
 name: DCO
 
 on:
-  push:
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
