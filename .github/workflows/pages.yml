@@ -1,21 +1,13 @@
-# Deploy the static site in /docs to GitHub Pages.
+# Upstream-only workflow disabled on this fork (candlefish-inc/codebase-memory-mcp,
+# forked from DeusData/codebase-memory-mcp).
 #
-# Replaces the legacy "Deploy from a branch" (Jekyll) build, which ran on
-# EVERY push to main and failed because Jekyll's Liquid parser choked on the
-# planning docs under /docs (e.g. `Unknown tag 'data'` in EVALUATION_PLAN.md).
-# /docs is a hand-written static site (index.html + robots/sitemap/llms.txt),
-# so we upload it as-is — no Jekyll — and only run when the site changes.
-#
-# Requires the repo Pages source to be set to "GitHub Actions"
-# (Settings → Pages → Build and deployment → Source: GitHub Actions).
+# GitHub Pages is intentionally not enabled on this repository because /docs holds
+# upstream's marketing site (canonical https://deusdata.github.io/codebase-memory-mcp/).
+# Push triggers are removed so pushes touching docs/ (such as security policy updates)
+# do not fail with HTTP 404 from actions/configure-pages.
 name: Deploy Pages
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'docs/**'
-      - '.github/workflows/pages.yml'
   workflow_dispatch:
 
 permissions:
