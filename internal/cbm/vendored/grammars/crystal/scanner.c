@@ -210,7 +210,7 @@ typedef struct State State;
 
 // Return true if any heredoc is started
 static bool has_active_heredoc(State *state) {
-    for (uint8_t i = 0; i < state->heredocs.size; i++) {
+    for (uint32_t i = 0; i < state->heredocs.size; i++) {
         if (array_get(&state->heredocs, i)->started) {
             return true;
         }
@@ -230,7 +230,7 @@ static bool has_unstarted_heredoc(State *state) {
 // Return the number of bytes currently stored across all heredocs
 static size_t heredoc_current_buffer_size(State *state) {
     size_t bytes = 0;
-    for (uint8_t i = 0; i < state->heredocs.size; i++) {
+    for (uint32_t i = 0; i < state->heredocs.size; i++) {
         bytes += array_get(&state->heredocs, i)->identifier.size;
     }
     return bytes;
@@ -606,7 +606,7 @@ static bool scan_heredoc_contents(State *state, TSLexer *lexer, const bool *vali
         // The first heredoc in the queue isn't started, which means it's a
         // pending nested heredoc that will begin on the next line.
         heredoc_pending_start = true;
-        for (uint8_t i = 1; i < state->heredocs.size; i++) {
+        for (uint32_t i = 1; i < state->heredocs.size; i++) {
             if (array_get(&state->heredocs, i)->started) {
                 active_heredoc = array_get(&state->heredocs, i);
                 break;
@@ -3140,7 +3140,7 @@ unsigned tree_sitter_crystal_external_scanner_serialize(void *payload, char *buf
     buffer[offset++] = (char)state->heredocs.size;
 
     // Heredoc are serialized one at a time, with their identifier buffers inlined.
-    for (uint8_t i = 0; i < state->heredocs.size; i++) {
+    for (uint32_t i = 0; i < state->heredocs.size; i++) {
         Heredoc *heredoc = array_get(&state->heredocs, i);
 
         buffer[offset++] = (char)heredoc->allow_escapes;

@@ -40,21 +40,7 @@
 
 #define VEC_CLEAR(vec) (vec).len = 0;
 
-#define QUEUE_RESIZE(queue, _cap)                                                  \
-    do {                                                                           \
-        void *tmp = calloc((_cap), sizeof((queue).data[0]));                       \
-        assert(tmp != NULL);                                                       \
-        uint32_t count = (queue).tail - (queue).head;                              \
-        for (uint32_t i = 0; i < count; i++) {                                     \
-            ((uint16_t *)tmp)[i] = (queue).data[((queue).head + i) % (queue).cap]; \
-        }                                                                          \
-        if ((queue).data != NULL)                                                  \
-            free((queue).data);                                                    \
-        (queue).data = tmp;                                                        \
-        (queue).head = 0;                                                          \
-        (queue).tail = count;                                                      \
-        (queue).cap = (_cap);                                                      \
-    } while (0)
+#define QUEUE_RESIZE(queue, _cap) agda_token_queue_resize(&(queue), (_cap))
 
 #define QUEUE_GROW(queue, _cap)                                                    \
     do {                                                                           \
@@ -129,6 +115,23 @@ static token_queue token_queue_new() {
     queue.data = calloc(1, sizeof(uint16_t));
     queue.cap = 1;
     return queue;
+}
+
+static void agda_token_queue_resize(token_queue *queue, uint32_t new_cap) {
+    uint16_t *tmp = calloc(new_cap, sizeof(queue->data[0]));
+    assert(tmp != NULL);
+    uint32_t count = queue->tail - queue->head;
+    for (uint32_t i = 0; i < count; i++) {
+        tmp[i] = queue->data[(queue->head + i) % queue->cap];
+    }
+    uint16_t *old_data = queue->data;
+    queue->data = tmp;
+    queue->head = 0;
+    queue->tail = count;
+    queue->cap = new_cap;
+    if (old_data != NULL) {
+        free(old_data);
+    }
 }
 
 typedef struct {
