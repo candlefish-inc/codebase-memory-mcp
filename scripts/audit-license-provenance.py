@@ -38,6 +38,15 @@ FORKS = {  # self-maintained forks: vendored LICENSE must match the original ups
     "dotenv": "pnx/tree-sitter-dotenv",
     "qml": "yuja/tree-sitter-qmljs",
 }
+# Upstream commit a fork's LICENSE was copied from, for forks whose upstream has
+# since edited that file. Like FORKS this is routing, NOT an exemption: the
+# vendored file must still be byte-equal to upstream's LICENSE at this commit
+# (verdict IDENTICAL@PINNED), so a change to our copy still fails.
+FORK_LICENSE_PINS = {
+    # Upstream b76a3179 (2026-12-21) changed only the copyright year, from "2024"
+    # to "2024-2026". c0d7c319 is the commit that added the text we vendor.
+    "dotenv": "c0d7c319817a12fe20f6ae3ed3097c8ebb8a2baf",
+}
 SPECIAL_NOTICE = {
     "assembly": "RETAINED-MIT (upstream RubixDev/tree-sitter-assembly deleted from GitHub)",
     "pine": "PROVENANCE-NOTICE (upstream kvarenzn/tree-sitter-pine declares ISC, ships no license file)",
@@ -206,7 +215,7 @@ def main():
                 results[key] = ("FIRST-PARTY-VAR", f"{fname}: differs from root LICENSE")
             continue
         if g in FORKS:
-            check_upstream(key, d, FORKS[g])
+            check_upstream(key, d, FORKS[g], pinned=FORK_LICENSE_PINS.get(g))
             continue
         if g in SPECIAL_NOTICE:
             results[key] = ("MANUAL-VERIFIED", SPECIAL_NOTICE[g])
