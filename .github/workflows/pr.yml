@@ -120,7 +120,7 @@ jobs:
         if: matrix.os == 'macos-14'
         run: command -v ccache >/dev/null 2>&1 || brew install ccache
 
-      - uses: msys2/setup-msys2@66cd2cce69caa17b53920067426061ca1de3a884 # v2
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2
         if: matrix.os == 'windows-latest'
         with:
           msystem: CLANG64
