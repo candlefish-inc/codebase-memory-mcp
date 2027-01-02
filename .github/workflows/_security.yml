@@ -86,7 +86,18 @@ jobs:
       - name: Check for open code scanning alerts
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PULL_REQUEST: ${{ github.event.pull_request.number }}
         run: |
+          # A pull request is asked about what the scan found on it. Without a
+          # ref the API lists the findings on main. Then a new one in the pull
+          # request was not counted, and one that Scorecard measures, which
+          # runs on main only, held back the very change that repairs it
+          # (alert 9, December 2026: no pull request could pass). A dry run and
+          # a release are still asked about main as a whole.
+          OPEN_ALERTS="repos/${{ github.repository }}/code-scanning/alerts?state=open"
+          if [ -n "$PULL_REQUEST" ]; then
+            OPEN_ALERTS="$OPEN_ALERTS&ref=refs/pull/$PULL_REQUEST/merge"
+          fi
           # FAIL CLOSED. The previous form was `gh api ... 2>/dev/null || echo "0"`,
           # which looks defensive and is the opposite. gh writes the API error
           # BODY to stdout, so a 403 made ALERTS the string
@@ -102,8 +113,7 @@ jobs:
           # replaces. The callers below check the status explicitly.
           count_open_alerts() {
             local body status
-            body=$(gh api 'repos/${{ github.repository }}/code-scanning/alerts?state=open' \
-                     --jq 'length' 2>/dev/null)
+            body=$(gh api "$OPEN_ALERTS" --jq 'length' 2>/dev/null)
             status=$?
             if [ $status -ne 0 ]; then
               echo "BLOCKED: cannot read code scanning alerts (gh exit $status)." >&2
@@ -127,7 +137,7 @@ jobs:
           [ "$ALERTS" -lt "$ALERTS2" ] && ALERTS=$ALERTS2
           if [ "$ALERTS" -gt 0 ]; then
             echo "BLOCKED: $ALERTS open alert(s)"
-            gh api 'repos/${{ github.repository }}/code-scanning/alerts?state=open' \
+            gh api "$OPEN_ALERTS" \
               --jq '.[] | "  #\(.number) [\(.rule.security_severity_level // .rule.severity)] \(.rule.id) — \(.most_recent_instance.location.path):\(.most_recent_instance.location.start_line)"' 2>/dev/null || true
             exit 1
           fi
