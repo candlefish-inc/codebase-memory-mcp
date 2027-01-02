@@ -25,7 +25,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
-python3 - "$ROOT" <<'PY'
+python3 - "$ROOT" "$BASH" <<'PY'
 from __future__ import annotations
 
 import os
@@ -187,13 +187,14 @@ if step:
         ):
             asked.write_text("", encoding="utf-8")
             run = subprocess.run(
-                ["bash", "-e", "-c", script],
+                [sys.argv[2], "-e", "-c", script],
                 env={
-                    "PATH": f"{tmp}:{os.environ['PATH']}",
+                    **os.environ,
+                    "PATH": tmp + os.pathsep + os.environ["PATH"],
                     "PULL_REQUEST": pull,
                     "ON_PULL": on_pull,
                     "ON_MAIN": on_main,
-                    "ASKED": str(asked),
+                    "ASKED": asked.as_posix(),
                 },
                 capture_output=True,
                 text=True,
