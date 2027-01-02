@@ -28,9 +28,13 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 python3 - "$ROOT" <<'PY'
 from __future__ import annotations
 
+import os
 import pathlib
 import re
+import subprocess
 import sys
+import tempfile
+import textwrap
 
 root = pathlib.Path(sys.argv[1])
 failures: list[str] = []
@@ -139,6 +143,71 @@ for caller_name in callers:
         re.search(r"^      actions:\s*read\s*$", call_body, re.M) is not None,
         f"{caller_name} must grant actions: read to the security job",
     )
+
+# 5. What the step asks, and what it does with the answer. It runs here as it
+#    stands, with a stand-in for `gh`. A pull request is asked about the
+#    findings on itself: main's own (Scorecard runs there only) must not hold
+#    it, or the change that repairs such a finding can never go in, and a new
+#    one of its own must. A dry run or a release, which has no pull request, is
+#    asked about main.
+step = re.search(
+    r"\n      - name: Check for open code scanning alerts\n(?:(?!      - name:).*\n)*?"
+    r"        run: \|\n(?P<script>(?:          .*\n|\n)+)",
+    body,
+)
+require(step is not None, "codeql-gate no longer has the step that counts open alerts")
+if step:
+    script = textwrap.dedent(step.group("script")).replace("${{ github.repository }}", "o/r")
+    require("${{" not in script, "the step uses an expression this test does not fill in")
+    with tempfile.TemporaryDirectory() as tmp:
+        stand_in = pathlib.Path(tmp, "gh")
+        stand_in.write_text(
+            "#!/usr/bin/env bash\n"
+            '[ "$1" = api ] || exit 9\n'
+            'echo "$2" >> "$ASKED"\n'
+            '[ "$ON_MAIN" = refused ] && { echo \'{"status":"403"}\'; exit 1; }\n'
+            'case "$2" in\n'
+            '  "repos/o/r/code-scanning/alerts?state=open&ref=refs/pull/7/merge") echo "$ON_PULL";;\n'
+            '  "repos/o/r/code-scanning/alerts?state=open") echo "$ON_MAIN";;\n'
+            "  *) exit 9;;\n"
+            "esac\n",
+            encoding="utf-8",
+        )
+        pathlib.Path(tmp, "sleep").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+        for name in ("gh", "sleep"):
+            pathlib.Path(tmp, name).chmod(0o755)
+        asked = pathlib.Path(tmp, "asked")
+        for what, pull, on_pull, on_main, passes in (
+            ("a clean pull request while main has a finding", "7", "0", "1", True),
+            ("a pull request with a finding of its own", "7", "2", "0", False),
+            ("a release while main has a finding", "", "0", "1", False),
+            ("a release with nothing open", "", "0", "0", True),
+            ("a pull request whose findings cannot be read", "7", "0", "refused", False),
+            ("a release whose findings cannot be read", "", "0", "refused", False),
+        ):
+            asked.write_text("", encoding="utf-8")
+            run = subprocess.run(
+                ["bash", "-e", "-c", script],
+                env={
+                    "PATH": f"{tmp}:{os.environ['PATH']}",
+                    "PULL_REQUEST": pull,
+                    "ON_PULL": on_pull,
+                    "ON_MAIN": on_main,
+                    "ASKED": str(asked),
+                },
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            require(
+                (run.returncode == 0) is passes,
+                f"{what} must {'pass' if passes else 'be held'}, got exit "
+                f"{run.returncode}: {(run.stdout + run.stderr).strip()[-200:]}",
+            )
+            require(
+                all(("&ref=refs/pull/7/merge" in line) is bool(pull) for line in asked.read_text().split()),
+                f"{what}: the step asked about the wrong findings",
+            )
 
 if failures:
     print("Security gate fail-closed contract FAILED:")
